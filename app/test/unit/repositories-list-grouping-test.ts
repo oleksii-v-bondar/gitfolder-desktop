@@ -7,6 +7,7 @@ import {
 import { Repository, ILocalRepositoryState } from '../../src/models/repository'
 import { CloningRepository } from '../../src/models/cloning-repository'
 import { gitHubRepoFixture } from '../helpers/github-repo-builder'
+import { IRepositoryFolder } from '../../src/models/repository-folder'
 
 describe('repository list grouping', () => {
   const repositories: Array<Repository | CloningRepository> = [
@@ -323,5 +324,235 @@ describe('repository list grouping', () => {
 
     assert.equal(grouped[2].items[1].text[0], 'enterprise-repo')
     assert(grouped[2].items[1].needsDisambiguation)
+  })
+})
+
+describe('repository list folders', () => {
+  const cache = new Map<number, ILocalRepositoryState>()
+
+  const folder = (
+    id: number,
+    name: string,
+    parentId: number | null = null,
+    isCollapsed = false
+  ): IRepositoryFolder => ({ id, name, parentId, isCollapsed })
+
+  const local = (id: number, folderId: number | null = null) =>
+    new Repository(
+      `/local-${id}`,
+      id,
+      null,
+      false,
+      null,
+      {},
+      false,
+      undefined,
+      undefined,
+      null,
+      folderId
+    )
+
+  const dotcom = (id: number, folderId: number | null) =>
+    new Repository(
+      `/dotcom-${id}`,
+      id,
+      gitHubRepoFixture({ owner: 'me', name: `dotcom-${id}` }),
+      false,
+      null,
+      {},
+      false,
+      undefined,
+      undefined,
+      null,
+      folderId
+    )
+
+  const describeGroups = (
+    groups: ReturnType<typeof groupRepositories>
+  ): ReadonlyArray<[string, ReadonlyArray<number>]> =>
+    groups.map(({ identifier, items }) => [
+      identifier.kind === 'folder'
+        ? `folder:${identifier.path.join('/')}@${identifier.depth}`
+        : identifier.kind,
+      items.map(i => i.repository.id),
+    ])
+
+  it('places folders depth-first between GitHub groups and Other', () => {
+    const grouped = groupRepositories(
+      [local(10, 2), local(11, 1), local(12), dotcom(13, null)],
+      cache,
+      [],
+      [],
+      [
+        folder(1, 'Work'),
+        folder(2, 'Purple', 1),
+        folder(3, 'Archive', 1),
+        folder(4, 'personal'),
+      ]
+    )
+
+    assert.deepStrictEqual(describeGroups(grouped), [
+      ['dotcom', [13]],
+      ['folder:personal@0', []],
+      ['folder:Work@0', [11]],
+      ['folder:Work/Archive@1', []],
+      ['folder:Work/Purple@1', [10]],
+      ['other', [12]],
+    ])
+    assert.ok(
+      grouped
+        .filter(g => g.identifier.kind === 'folder')
+        .every(g => g.showWhenEmpty === true)
+    )
+  })
+
+  it('hides the repositories and subfolders of collapsed folders', () => {
+    const grouped = groupRepositories(
+      [local(10, 1), local(11, 2)],
+      cache,
+      [],
+      [],
+      [folder(1, 'Work', null, true), folder(2, 'Purple', 1)]
+    )
+
+    assert.deepStrictEqual(describeGroups(grouped), [
+      ['folder:Work@0', []],
+      ['other', []],
+    ])
+  })
+
+  it('keeps an empty Other drop target when every repository is in a folder', () => {
+    const grouped = groupRepositories(
+      [local(10, 1)],
+      cache,
+      [],
+      [],
+      [folder(1, 'Work')]
+    )
+
+    assert.deepStrictEqual(describeGroups(grouped), [
+      ['folder:Work@0', [10]],
+      ['other', []],
+    ])
+    assert.strictEqual(grouped[1].showWhenEmpty, true)
+  })
+
+  it('does not add an empty Other while filtering or when folders hold no repositories', () => {
+    const filtered = groupRepositories(
+      [local(10, 1)],
+      cache,
+      [],
+      [],
+      [folder(1, 'Work')],
+      true
+    )
+    const emptyFolders = groupRepositories(
+      [dotcom(10, null)],
+      cache,
+      [],
+      [],
+      [folder(1, 'Work')]
+    )
+
+    assert.deepStrictEqual(describeGroups(filtered), [['folder:Work@0', [10]]])
+    assert.deepStrictEqual(describeGroups(emptyFolders), [
+      ['dotcom', [10]],
+      ['folder:Work@0', []],
+    ])
+  })
+
+  it('places folders after Enterprise groups and before Other', () => {
+    const enterprise = new Repository(
+      '/enterprise',
+      20,
+      gitHubRepoFixture({
+        owner: '',
+        name: 'x',
+        endpoint: 'https://github.big-corp.com/api/v3',
+      }),
+      false
+    )
+    const grouped = groupRepositories(
+      [local(10, 1), local(11), enterprise],
+      cache,
+      [],
+      [],
+      [folder(1, 'Work')]
+    )
+
+    assert.deepStrictEqual(describeGroups(grouped), [
+      ['enterprise', [20]],
+      ['folder:Work@0', [10]],
+      ['other', [11]],
+    ])
+  })
+
+  it('ignores collapsed folders while filtering', () => {
+    const grouped = groupRepositories(
+      [local(10, 1), local(11, 2)],
+      cache,
+      [],
+      [],
+      [folder(1, 'Work', null, true), folder(2, 'Purple', 1)],
+      true
+    )
+
+    assert.deepStrictEqual(describeGroups(grouped), [
+      ['folder:Work@0', [10]],
+      ['folder:Work/Purple@1', [11]],
+    ])
+  })
+
+  it('ignores folders for GitHub repositories and for missing folders', () => {
+    const grouped = groupRepositories(
+      [dotcom(10, 1), local(11, 99)],
+      cache,
+      [],
+      [],
+      [folder(1, 'Work')]
+    )
+
+    assert.deepStrictEqual(describeGroups(grouped), [
+      ['dotcom', [10]],
+      ['folder:Work@0', []],
+      ['other', [11]],
+    ])
+  })
+
+  it('indents repositories one level deeper than their folder', () => {
+    const grouped = groupRepositories(
+      [local(10, 2), local(11)],
+      cache,
+      [],
+      [],
+      [folder(1, 'Work'), folder(2, 'Purple', 1)]
+    )
+
+    assert.deepStrictEqual(
+      grouped.flatMap(g => g.items.map(i => [i.repository.id, i.indentLevel])),
+      [
+        [10, 2],
+        [11, 0],
+      ]
+    )
+  })
+
+  it('keeps repositories in folders in the Recent group', () => {
+    const repositories = Array.from({ length: 8 }, (_, id) =>
+      local(id, id === 0 ? 1 : null)
+    )
+    const grouped = groupRepositories(
+      repositories,
+      cache,
+      [0],
+      [],
+      [folder(1, 'Work')]
+    )
+
+    assert.deepStrictEqual(describeGroups(grouped), [
+      ['recent', [0]],
+      ['folder:Work@0', [0]],
+      ['other', [1, 2, 3, 4, 5, 6, 7]],
+    ])
   })
 })

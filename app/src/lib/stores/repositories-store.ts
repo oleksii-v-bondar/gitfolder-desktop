@@ -3,6 +3,7 @@ import {
   IDatabaseGitHubRepository,
   IDatabaseProtectedBranch,
   IDatabaseRepository,
+  IDatabaseRepositoryFolder,
   getOwnerKey,
 } from '../databases/repositories-database'
 import { Owner } from '../../models/owner'
@@ -30,6 +31,12 @@ import { IMatchedGitHubRepository } from '../repository-matching'
 import { shallowEquals } from '../equality'
 import { Account, IAccountIdentity, isSameAccount } from '../../models/account'
 import { caseInsensitiveEquals } from '../compare'
+import { Disposable } from 'event-kit'
+import { IRepositoryFolder } from '../../models/repository-folder'
+import {
+  canMoveRepositoryToFolder,
+  getRepositoryFolderNameError,
+} from '../repository-folders'
 
 type AddRepositoryOptions = {
   missing?: boolean
@@ -213,7 +220,8 @@ export class RepositoriesStore extends TypedBaseStore<
       repo.isTutorialRepository,
       repo.gitDir,
       repo.mainWorktreePath,
-      repo.login ?? null
+      repo.login ?? null,
+      repo.folderId ?? null
     )
   }
 
@@ -483,6 +491,151 @@ export class RepositoriesStore extends TypedBaseStore<
     this.emitUpdatedRepositories()
   }
 
+  /** Register a function to be called when the repository folders change. */
+  public onDidUpdateFolders(
+    fn: (folders: ReadonlyArray<IRepositoryFolder>) => void
+  ): Disposable {
+    return this.emitter.on('did-update-folders', fn)
+  }
+
+  /** Get all repository folders. */
+  public async getFolders(): Promise<ReadonlyArray<IRepositoryFolder>> {
+    const records = await this.db.repositoryFolders.toArray()
+    return records.map(toRepositoryFolder)
+  }
+
+  /**
+   * Create a repository folder.
+   *
+   * @param name     The folder name, trimmed before it's stored.
+   * @param parentId The parent folder id, or null for a top-level folder.
+   */
+  public async createFolder(
+    name: string,
+    parentId: number | null
+  ): Promise<IRepositoryFolder> {
+    const folder = await this.db.transaction(
+      'rw',
+      this.db.repositoryFolders,
+      async () => {
+        const folders = await this.getFolders()
+
+        if (parentId !== null && !folders.some(f => f.id === parentId)) {
+          throw new Error('The parent folder no longer exists.')
+        }
+
+        assertValidFolderName(
+          name,
+          folders.filter(f => f.parentId === parentId)
+        )
+
+        const record = { name: name.trim(), parentId, isCollapsed: false }
+        const id = await this.db.repositoryFolders.add(record)
+        return { ...record, id }
+      }
+    )
+
+    await this.emitUpdatedFolders()
+    return folder
+  }
+
+  /** Rename a repository folder. */
+  public async renameFolder(id: number, name: string): Promise<void> {
+    await this.db.transaction('rw', this.db.repositoryFolders, async () => {
+      const folders = await this.getFolders()
+      const folder = folders.find(f => f.id === id)
+
+      if (folder === undefined) {
+        throw new Error('The folder no longer exists.')
+      }
+
+      assertValidFolderName(
+        name,
+        folders.filter(f => f.parentId === folder.parentId && f.id !== id)
+      )
+
+      await this.db.repositoryFolders.update(id, { name: name.trim() })
+    })
+
+    await this.emitUpdatedFolders()
+  }
+
+  /** Persist whether a repository folder is collapsed in the list. */
+  public async setFolderCollapsed(
+    id: number,
+    isCollapsed: boolean
+  ): Promise<void> {
+    await this.db.repositoryFolders.update(id, { isCollapsed })
+    await this.emitUpdatedFolders()
+  }
+
+  /**
+   * Delete a repository folder.
+   *
+   * Its subfolders and repositories move to the deleted folder's parent, or to
+   * the top level when it was a top-level folder. Repositories are never
+   * removed.
+   */
+  public async deleteFolder(id: number): Promise<void> {
+    await this.db.transaction(
+      'rw',
+      this.db.repositories,
+      this.db.repositoryFolders,
+      async () => {
+        const folder = await this.db.repositoryFolders.get(id)
+
+        if (folder === undefined) {
+          throw new Error('The folder no longer exists.')
+        }
+
+        const { parentId } = folder
+        await this.db.repositoryFolders
+          .filter(f => f.parentId === id)
+          .modify({ parentId })
+        await this.db.repositories
+          .filter(r => r.folderId === id)
+          .modify({ folderId: parentId })
+        await this.db.repositoryFolders.delete(id)
+      }
+    )
+
+    await this.emitUpdatedFolders()
+    this.emitUpdatedRepositories()
+  }
+
+  /**
+   * Move a repository into a folder, or out of any folder when `folderId` is
+   * null. Only repositories that aren't hosted on GitHub can be moved.
+   */
+  public async moveRepositoryToFolder(
+    repository: Repository,
+    folderId: number | null
+  ): Promise<void> {
+    if (!canMoveRepositoryToFolder(repository)) {
+      throw new Error(
+        'Only repositories that are not hosted on GitHub can be moved into folders.'
+      )
+    }
+
+    await this.db.transaction(
+      'rw',
+      this.db.repositories,
+      this.db.repositoryFolders,
+      async () => {
+        if (
+          folderId !== null &&
+          (await this.db.repositoryFolders.get(folderId)) === undefined
+        ) {
+          throw new Error('The folder no longer exists.')
+        }
+
+        await this.db.repositories.update(repository.id, { folderId })
+      }
+    )
+
+    this.emitUpdatedRepositories()
+  }
+
   /**
    * Update the workflow preferences for the specified repository.
    *
@@ -606,7 +759,8 @@ export class RepositoriesStore extends TypedBaseStore<
         'mainWorktreePath' in changes
           ? changes.mainWorktreePath
           : repository.mainWorktreePath,
-        repository.login
+        repository.login,
+        repository.folderId
       )
     )
   }
@@ -1076,6 +1230,14 @@ export class RepositoriesStore extends TypedBaseStore<
       log.error(`Failed emitting update`, e)
     }
   }
+
+  private async emitUpdatedFolders() {
+    try {
+      this.emitter.emit('did-update-folders', await this.getFolders())
+    } catch (e) {
+      log.error('Failed emitting repository folders update', e)
+    }
+  }
 }
 
 /** Whether an asynchronous caller still holds the current account and remote. */
@@ -1088,6 +1250,28 @@ function hasCurrentAssociation(
       (repository.login?.toLowerCase() ?? null) &&
     record.gitHubRepositoryID === (repository.gitHubRepository?.dbID ?? null)
   )
+}
+
+function toRepositoryFolder(
+  record: IDatabaseRepositoryFolder
+): IRepositoryFolder {
+  assertNonNullable(record.id, 'Missing repository folder id')
+  return {
+    id: record.id,
+    name: record.name,
+    parentId: record.parentId,
+    isCollapsed: record.isCollapsed,
+  }
+}
+
+function assertValidFolderName(
+  name: string,
+  siblings: ReadonlyArray<IRepositoryFolder>
+) {
+  const error = getRepositoryFolderNameError(name, siblings)
+  if (error !== null) {
+    throw new Error(error)
+  }
 }
 
 /** Compute the key for the branch protection cache */

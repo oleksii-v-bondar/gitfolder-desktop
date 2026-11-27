@@ -104,6 +104,22 @@ export interface IDatabaseRepository {
    * of Git and GitHub.
    */
   readonly isTutorialRepository?: boolean
+
+  /**
+   * The id of the repository folder this repository is organized in, or
+   * null/undefined when it isn't in a folder. Only honored for repositories
+   * that aren't hosted on GitHub.
+   */
+  readonly folderId?: number | null
+}
+
+/** A user-defined folder for organizing repositories in the repository list. */
+export interface IDatabaseRepositoryFolder {
+  readonly id?: number
+  readonly name: string
+  /** The parent folder id, or null for a top-level folder. */
+  readonly parentId: number | null
+  readonly isCollapsed: boolean
 }
 
 /**
@@ -131,6 +147,12 @@ export class RepositoriesDatabase extends BaseDatabase {
 
   /** The GitHub repository owners table. */
   public declare owners: Dexie.Table<IDatabaseOwner, number>
+
+  /** The user-defined repository folders table. */
+  public declare repositoryFolders: Dexie.Table<
+    IDatabaseRepositoryFolder,
+    number
+  >
 
   /**
    * Initialize a new repository database.
@@ -194,6 +216,12 @@ export class RepositoriesDatabase extends BaseDatabase {
     // into an account-scoped database. A real upgrade removes that stale index.
     this.conditionalVersion(11, {
       gitHubRepositories: '++id, &[ownerID+name+accountLogin]',
+    })
+
+    // parentId isn't indexed since IndexedDB can't index null (top-level)
+    // values, and the number of folders is small enough to filter in memory.
+    this.conditionalVersion(12, {
+      repositoryFolders: '++id',
     })
   }
 }

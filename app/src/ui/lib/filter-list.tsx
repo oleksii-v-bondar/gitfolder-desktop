@@ -36,6 +36,13 @@ export interface IFilterListGroup<
   /** Whether to render this group's header. Defaults to true. */
   readonly showHeader?: boolean
 
+  /**
+   * Whether to render the group header even when the group has no items.
+   * Ignored while the list is being filtered. Only honored by
+   * SectionFilterList.
+   */
+  readonly showWhenEmpty?: boolean
+
   /** The items in the group. */
   readonly items: ReadonlyArray<Item>
 }

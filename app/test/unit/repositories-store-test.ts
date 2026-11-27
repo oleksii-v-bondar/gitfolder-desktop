@@ -4,9 +4,14 @@ import { join } from 'path'
 import { RepositoriesStore } from '../../src/lib/stores/repositories-store'
 import { TestRepositoriesDatabase } from '../helpers/databases'
 import { IAPIFullRepository, getDotComAPIEndpoint } from '../../src/lib/api'
-import { assertIsRepositoryWithGitHubRepository } from '../../src/models/repository'
+import {
+  Repository,
+  assertIsRepositoryWithGitHubRepository,
+} from '../../src/models/repository'
 import { Account } from '../../src/models/account'
 import { PullRequestDatabase } from '../../src/lib/databases/pull-request-database'
+import { IRepositoryFolder } from '../../src/models/repository-folder'
+import { gitHubRepoFixture } from '../helpers/github-repo-builder'
 
 describe('RepositoriesStore', () => {
   let repoDb = new TestRepositoriesDatabase()
@@ -616,6 +621,144 @@ describe('RepositoriesStore', () => {
       }
 
       assert.deepEqual(emitted, ['second'])
+    })
+  })
+
+  describe('repository folders', () => {
+    const addLocalRepository = () =>
+      repositoriesStore.addRepository('/local', '/local/.git')
+
+    it('creates nested folders with trimmed names', async () => {
+      const work = await repositoriesStore.createFolder('  Work ', null)
+      const purple = await repositoriesStore.createFolder('Purple', work.id)
+
+      assert.deepStrictEqual(await repositoriesStore.getFolders(), [
+        { id: work.id, name: 'Work', parentId: null, isCollapsed: false },
+        {
+          id: purple.id,
+          name: 'Purple',
+          parentId: work.id,
+          isCollapsed: false,
+        },
+      ])
+    })
+
+    it('rejects empty names, duplicate sibling names and missing parents', async () => {
+      const work = await repositoriesStore.createFolder('Work', null)
+
+      await assert.rejects(
+        repositoriesStore.createFolder('   ', null),
+        /Folder name cannot be empty\./
+      )
+      await assert.rejects(
+        repositoriesStore.createFolder('work', null),
+        /A folder named "work" already exists here\./
+      )
+      await assert.rejects(
+        repositoriesStore.createFolder('Purple', work.id + 100),
+        /The parent folder no longer exists\./
+      )
+
+      // The same name is fine under a different parent.
+      await repositoriesStore.createFolder('Work', work.id)
+      assert.equal((await repositoriesStore.getFolders()).length, 2)
+    })
+
+    it('renames a folder unless a sibling already has the name', async () => {
+      const work = await repositoriesStore.createFolder('Work', null)
+      await repositoriesStore.createFolder('Personal', null)
+
+      await assert.rejects(
+        repositoriesStore.renameFolder(work.id, 'personal'),
+        /already exists here/
+      )
+      await assert.rejects(
+        repositoriesStore.renameFolder(work.id + 100, 'Job'),
+        /The folder no longer exists\./
+      )
+
+      await repositoriesStore.renameFolder(work.id, ' Job ')
+      const renamed = (await repositoriesStore.getFolders()).find(
+        f => f.id === work.id
+      )
+      assert.equal(renamed?.name, 'Job')
+    })
+
+    it('moves repositories that are not hosted on GitHub in and out of folders', async () => {
+      const work = await repositoriesStore.createFolder('Work', null)
+      const repository = await addLocalRepository()
+
+      await repositoriesStore.moveRepositoryToFolder(repository, work.id)
+      assert.equal((await repositoriesStore.getAll())[0].folderId, work.id)
+
+      await repositoriesStore.moveRepositoryToFolder(repository, null)
+      assert.equal((await repositoriesStore.getAll())[0].folderId, null)
+    })
+
+    it('rejects moving GitHub repositories or moving into missing folders', async () => {
+      const repository = await addLocalRepository()
+      await assert.rejects(
+        repositoriesStore.moveRepositoryToFolder(repository, 42),
+        /The folder no longer exists\./
+      )
+
+      const gitHubRepository = new Repository(
+        '/github',
+        2,
+        gitHubRepoFixture({ owner: 'me', name: 'repo' }),
+        false
+      )
+      await assert.rejects(
+        repositoriesStore.moveRepositoryToFolder(gitHubRepository, null),
+        /not hosted on GitHub/
+      )
+    })
+
+    it('moves contents to the parent folder when deleting a nested folder', async () => {
+      const work = await repositoriesStore.createFolder('Work', null)
+      const purple = await repositoriesStore.createFolder('Purple', work.id)
+      await repositoriesStore.createFolder('Infra', purple.id)
+      const repository = await addLocalRepository()
+      await repositoriesStore.moveRepositoryToFolder(repository, purple.id)
+
+      await repositoriesStore.deleteFolder(purple.id)
+
+      assert.deepStrictEqual(
+        (await repositoriesStore.getFolders()).map(f => [f.name, f.parentId]),
+        [
+          ['Work', null],
+          ['Infra', work.id],
+        ]
+      )
+      assert.equal((await repositoriesStore.getAll())[0].folderId, work.id)
+    })
+
+    it('moves contents to the top level when deleting a top-level folder', async () => {
+      const work = await repositoriesStore.createFolder('Work', null)
+      await repositoriesStore.createFolder('Purple', work.id)
+      const repository = await addLocalRepository()
+      await repositoriesStore.moveRepositoryToFolder(repository, work.id)
+
+      await repositoriesStore.deleteFolder(work.id)
+
+      assert.deepStrictEqual(
+        (await repositoriesStore.getFolders()).map(f => [f.name, f.parentId]),
+        [['Purple', null]]
+      )
+      assert.equal((await repositoriesStore.getAll())[0].folderId, null)
+    })
+
+    it('persists collapse state and notifies folder listeners', async () => {
+      const work = await repositoriesStore.createFolder('Work', null)
+      const updates = new Array<ReadonlyArray<IRepositoryFolder>>()
+      repositoriesStore.onDidUpdateFolders(folders => updates.push(folders))
+
+      await repositoriesStore.setFolderCollapsed(work.id, true)
+
+      assert.equal((await repositoriesStore.getFolders())[0].isCollapsed, true)
+      assert.deepStrictEqual(updates[updates.length - 1], [
+        { ...work, isCollapsed: true },
+      ])
     })
   })
 })

@@ -11,6 +11,11 @@ import {
   DefaultEditorLabel,
   DefaultShellLabel,
 } from '../lib/context-menu'
+import { IRepositoryFolder } from '../../models/repository-folder'
+import {
+  canMoveRepositoryToFolder,
+  flattenRepositoryFolders,
+} from '../../lib/repository-folders'
 
 interface IRepositoryListItemContextMenuConfig {
   repository: Repositoryish
@@ -30,6 +35,16 @@ interface IRepositoryListItemContextMenuConfig {
   onShowWorktrees?: (repository: Repository) => void
   onChangeRepositoryAccount: (repository: Repository, login: string) => void
   onShowRepositorySettings: (repository: Repository) => void
+  /**
+   * The repository folders. When provided together with the folder callbacks,
+   * repositories that aren't hosted on GitHub get a Move to folder submenu.
+   */
+  repositoryFolders?: ReadonlyArray<IRepositoryFolder>
+  onMoveRepositoryToFolder?: (
+    repository: Repository,
+    folderId: number | null
+  ) => void
+  onCreateRepositoryFolder?: (repository: Repository) => void
 }
 
 export const generateRepositoryListContextMenu = (
@@ -48,6 +63,7 @@ export const generateRepositoryListContextMenu = (
 
   const items: ReadonlyArray<IMenuItem> = [
     ...buildAliasMenuItems(config),
+    ...buildFolderMenuItems(config),
     ...buildWorktreeMenuItems(config),
     ...buildAccountMenuItems(config),
     ...buildRepositorySettingsMenuItems(config),
@@ -115,6 +131,79 @@ const buildAliasMenuItems = (
   }
 
   return items
+}
+
+/** Indents nested folders in the Move to folder submenu. */
+const FolderMenuIndent = '\u2003'
+
+/**
+ * Escape a user-provided folder name for use as a menu item label.
+ *
+ * Electron treats '&' in menu labels as a mnemonic marker on Windows and
+ * Linux, so it has to be doubled to show up literally. macOS doesn't use
+ * mnemonics.
+ */
+const escapeFolderMenuLabel = (name: string) =>
+  __DARWIN__ ? name : name.replace(/&/g, '&&')
+
+const buildFolderMenuItems = (
+  config: IRepositoryListItemContextMenuConfig
+): ReadonlyArray<IMenuItem> => {
+  const {
+    repository,
+    repositoryFolders,
+    onMoveRepositoryToFolder,
+    onCreateRepositoryFolder,
+  } = config
+
+  if (
+    !(repository instanceof Repository) ||
+    !canMoveRepositoryToFolder(repository) ||
+    repositoryFolders === undefined ||
+    onMoveRepositoryToFolder === undefined ||
+    onCreateRepositoryFolder === undefined
+  ) {
+    return []
+  }
+
+  const currentFolderId = repositoryFolders.some(
+    f => f.id === repository.folderId
+  )
+    ? repository.folderId
+    : null
+
+  const submenu = flattenRepositoryFolders(repositoryFolders).map(
+    ({ folder, depth }): IMenuItem => {
+      const checked = folder.id === currentFolderId
+      return {
+        label: `${FolderMenuIndent.repeat(depth)}${escapeFolderMenuLabel(
+          folder.name
+        )}`,
+        type: 'checkbox',
+        checked,
+        enabled: !checked,
+        action: () => onMoveRepositoryToFolder(repository, folder.id),
+      }
+    }
+  )
+
+  if (submenu.length > 0) {
+    submenu.push({ type: 'separator' })
+  }
+
+  submenu.push(
+    {
+      label: __DARWIN__ ? 'New Folder…' : 'New folder…',
+      action: () => onCreateRepositoryFolder(repository),
+    },
+    {
+      label: __DARWIN__ ? 'Remove from Folder' : 'Remove from folder',
+      enabled: currentFolderId !== null,
+      action: () => onMoveRepositoryToFolder(repository, null),
+    }
+  )
+
+  return [{ label: __DARWIN__ ? 'Move to Folder' : 'Move to folder', submenu }]
 }
 
 const buildWorktreeMenuItems = (

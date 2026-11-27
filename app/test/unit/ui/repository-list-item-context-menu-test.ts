@@ -7,6 +7,7 @@ import { Repository } from '../../../src/models/repository'
 import { CloningRepository } from '../../../src/models/cloning-repository'
 import type { Repositoryish } from '../../../src/ui/repositories-list/group-repositories'
 import { IMenuItem } from '../../../src/lib/menu-item'
+import { IRepositoryFolder } from '../../../src/models/repository-folder'
 
 const endpoint = 'https://ghe.example.com/api/v3'
 const otherEndpoint = 'https://api.github.com'
@@ -180,4 +181,128 @@ describe('repository list context menu Repository Settings item', () => {
     assert.ok(!labels(repository(null, github, true)).includes(label))
     assert.ok(!labels(new CloningRepository('/repo', 'url')).includes(label))
   })
+})
+
+describe('Move to folder menu', () => {
+  // __DARWIN__ follows the host platform in tests (see app/test/globals.mts).
+  const label = (darwin: string, other: string) => (__DARWIN__ ? darwin : other)
+  const newFolder = label('New Folder…', 'New folder…')
+  const removeFromFolder = label('Remove from Folder', 'Remove from folder')
+
+  const folders = [
+    { id: 1, name: 'Work', parentId: null, isCollapsed: false },
+    { id: 2, name: 'Purple', parentId: 1, isCollapsed: false },
+  ]
+
+  const localRepository = (folderId: number | null) =>
+    new Repository(
+      '/local',
+      7,
+      null,
+      false,
+      null,
+      {},
+      false,
+      undefined,
+      undefined,
+      null,
+      folderId
+    )
+
+  const getFolderMenu = (
+    repo: Repositoryish,
+    onMoveRepositoryToFolder = (_r: Repository, _id: number | null) => {},
+    onCreateRepositoryFolder = (_r: Repository) => {},
+    repositoryFolders: ReadonlyArray<IRepositoryFolder> = folders
+  ) =>
+    generateRepositoryListContextMenu({
+      repository: repo,
+      accounts: [],
+      onChangeRepositoryAccount: () => {},
+      onShowRepositorySettings: () => {},
+      shellLabel: undefined,
+      externalEditorLabel: undefined,
+      askForConfirmationOnRemoveRepository: false,
+      onViewOnGitHub: () => {},
+      onOpenInShell: () => {},
+      onShowRepository: () => {},
+      onOpenInExternalEditor: () => {},
+      onRemoveRepository: () => {},
+      onChangeRepositoryAlias: () => {},
+      onRemoveRepositoryAlias: () => {},
+      repositoryFolders,
+      onMoveRepositoryToFolder,
+      onCreateRepositoryFolder,
+    }).find(item => item.label === label('Move to Folder', 'Move to folder'))
+
+  it('lists folders as a tree and marks the current folder', () => {
+    const submenu = getFolderMenu(localRepository(2))?.submenu ?? []
+
+    assert.deepStrictEqual(
+      submenu.map(i => [i.label, i.checked, i.enabled]),
+      [
+        ['Work', false, true],
+        ['\u2003Purple', true, false],
+        [undefined, undefined, undefined],
+        [newFolder, undefined, undefined],
+        [removeFromFolder, undefined, true],
+      ]
+    )
+  })
+
+  it('moves, unfiles and creates folders for the repository', () => {
+    const moves = new Array<number | null>()
+    const created = new Array<number>()
+    const submenu =
+      getFolderMenu(
+        localRepository(2),
+        (_r, folderId) => moves.push(folderId),
+        r => created.push(r.id)
+      )?.submenu ?? []
+
+    submenu.find(i => i.label === 'Work')?.action?.()
+    submenu.find(i => i.label === removeFromFolder)?.action?.()
+    submenu.find(i => i.label === newFolder)?.action?.()
+
+    assert.deepStrictEqual(moves, [1, null])
+    assert.deepStrictEqual(created, [7])
+  })
+
+  it('disables Remove from folder for unfiled repositories', () => {
+    const submenu = getFolderMenu(localRepository(null))?.submenu ?? []
+    assert.strictEqual(
+      submenu.find(i => i.label === removeFromFolder)?.enabled,
+      false
+    )
+  })
+
+  it('is not offered for GitHub or cloning repositories', () => {
+    assert.strictEqual(getFolderMenu(repository('first')), undefined)
+    assert.strictEqual(
+      getFolderMenu(new CloningRepository('/cloning', 'https://example.com')),
+      undefined
+    )
+  })
+
+  for (const darwin of [true, false]) {
+    const platform = darwin ? 'macOS' : 'Windows and Linux'
+    const action = darwin ? 'keeps' : 'escapes'
+
+    it(`${action} ampersands in folder names on ${platform}`, async t => {
+      const originalDarwin = __DARWIN__
+      Object.assign(globalThis, { __DARWIN__: darwin })
+      t.after(() => Object.assign(globalThis, { __DARWIN__: originalDarwin }))
+
+      const submenu =
+        getFolderMenu(localRepository(null), undefined, undefined, [
+          { id: 3, name: 'R&D', parentId: null, isCollapsed: false },
+          { id: 4, name: 'Q&A', parentId: 3, isCollapsed: false },
+        ])?.submenu ?? []
+
+      assert.deepStrictEqual(
+        submenu.slice(0, 2).map(i => i.label),
+        darwin ? ['R&D', '\u2003Q&A'] : ['R&&D', '\u2003Q&&A']
+      )
+    })
+  }
 })

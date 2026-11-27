@@ -1,0 +1,21 @@
+@import '../../mixins';
+
+.repository-drag-element {
+  display: flex;
+  align-items: center;
+  max-width: 300px;
+  padding: var(--spacing-half) var(--spacing);
+  background-color: var(--background-color);
+  border: var(--base-border);
+  border-radius: var(--border-radius);
+  box-shadow: var(--base-box-shadow);
+
+  .octicon {
+    flex-shrink: 0;
+    margin-right: var(--spacing-half);
+  }
+
+  .name {
+    @include ellipsis;
+  }
+}

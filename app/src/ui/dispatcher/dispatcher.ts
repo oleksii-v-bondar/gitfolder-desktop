@@ -948,6 +948,49 @@ export class Dispatcher {
     return this.appStore._changeRepositoryAlias(repository, newAlias)
   }
 
+  /**
+   * Create a repository folder, optionally moving a repository into it.
+   *
+   * @param parentId   The parent folder id, or null for a top-level folder.
+   * @param repository A repository to move into the new folder, if any.
+   */
+  public createRepositoryFolder(
+    name: string,
+    parentId: number | null,
+    repository: Repository | null
+  ): Promise<void> {
+    return this.appStore._createRepositoryFolder(name, parentId, repository)
+  }
+
+  /** Rename a repository folder. */
+  public renameRepositoryFolder(folderId: number, name: string): Promise<void> {
+    return this.appStore._renameRepositoryFolder(folderId, name)
+  }
+
+  /** Delete a repository folder, moving its contents to its parent. */
+  public deleteRepositoryFolder(folderId: number): Promise<void> {
+    return this.appStore._deleteRepositoryFolder(folderId)
+  }
+
+  /** Collapse or expand a repository folder in the repository list. */
+  public setRepositoryFolderCollapsed(
+    folderId: number,
+    isCollapsed: boolean
+  ): Promise<void> {
+    return this.appStore._setRepositoryFolderCollapsed(folderId, isCollapsed)
+  }
+
+  /**
+   * Move a repository into a folder, or out of any folder when `folderId` is
+   * null.
+   */
+  public moveRepositoryToFolder(
+    repository: Repository,
+    folderId: number | null
+  ): Promise<void> {
+    return this.appStore._moveRepositoryToFolder(repository, folderId)
+  }
+
   /** Rename the branch to a new name. */
   public renameBranch(
     repository: Repository,

@@ -107,3 +107,11 @@ export function enableAccessibleListToolTips(): boolean {
 }
 
 export const enableHooksByDefault = enableBetaFeatures
+
+/**
+ * Should the repository list let users organize repositories that aren't
+ * hosted on GitHub into folders?
+ */
+export function enableRepositoryFolders(): boolean {
+  return enableDevelopmentFeatures()
+}

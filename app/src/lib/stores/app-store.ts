@@ -100,6 +100,7 @@ import {
   isForkedRepositoryContributingToParent,
   getRepositoryAccountIdentity,
 } from '../../models/repository'
+import { IRepositoryFolder } from '../../models/repository-folder'
 import {
   CommittedFileChange,
   WorkingDirectoryFileChange,
@@ -634,6 +635,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private accounts: ReadonlyArray<Account> = new Array<Account>()
   private repositories: ReadonlyArray<Repository> = new Array<Repository>()
   private recentRepositories: ReadonlyArray<number> = new Array<number>()
+  private repositoryFolders: ReadonlyArray<IRepositoryFolder> = []
 
   private selectedRepository: Repository | CloningRepository | null = null
 
@@ -1171,6 +1173,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
       this.emitUpdate()
     })
 
+    this.repositoriesStore.onDidUpdateFolders(folders => {
+      this.repositoryFolders = folders
+      this.emitUpdate()
+    })
+
     this.pullRequestCoordinator.onPullRequestsChanged((repo, pullRequests) =>
       this.onPullRequestChanged(repo, pullRequests)
     )
@@ -1391,6 +1398,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       accounts: this.accounts,
       repositories,
       recentRepositories: this.recentRepositories,
+      repositoryFolders: this.repositoryFolders,
       localRepositoryStateLookup: this.localRepositoryStateLookup,
       windowState: this.windowState,
       windowZoomFactor: this.windowZoomFactor,
@@ -2683,6 +2691,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     this.accounts = accounts
     this.setRepositories(repositories)
+    this.repositoryFolders = await this.repositoriesStore.getFolders()
     this.statsStore.setUsesShortLivedToken(
       accounts.some(account => this.accountsStore.isRefreshable(account))
     )
@@ -5748,6 +5757,48 @@ export class AppStore extends TypedBaseStore<IAppState> {
     newAlias: string | null
   ): Promise<void> {
     return this.repositoriesStore.updateRepositoryAlias(repository, newAlias)
+  }
+
+  /** This shouldn't be called directly. See `Dispatcher`. */
+  public async _createRepositoryFolder(
+    name: string,
+    parentId: number | null,
+    repository: Repository | null
+  ): Promise<void> {
+    const folder = await this.repositoriesStore.createFolder(name, parentId)
+
+    if (repository !== null) {
+      await this.repositoriesStore.moveRepositoryToFolder(repository, folder.id)
+    }
+  }
+
+  /** This shouldn't be called directly. See `Dispatcher`. */
+  public _renameRepositoryFolder(
+    folderId: number,
+    name: string
+  ): Promise<void> {
+    return this.repositoriesStore.renameFolder(folderId, name)
+  }
+
+  /** This shouldn't be called directly. See `Dispatcher`. */
+  public _deleteRepositoryFolder(folderId: number): Promise<void> {
+    return this.repositoriesStore.deleteFolder(folderId)
+  }
+
+  /** This shouldn't be called directly. See `Dispatcher`. */
+  public _setRepositoryFolderCollapsed(
+    folderId: number,
+    isCollapsed: boolean
+  ): Promise<void> {
+    return this.repositoriesStore.setFolderCollapsed(folderId, isCollapsed)
+  }
+
+  /** This shouldn't be called directly. See `Dispatcher`. */
+  public _moveRepositoryToFolder(
+    repository: Repository,
+    folderId: number | null
+  ): Promise<void> {
+    return this.repositoriesStore.moveRepositoryToFolder(repository, folderId)
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */

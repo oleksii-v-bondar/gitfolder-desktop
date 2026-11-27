@@ -21,7 +21,7 @@ import {
   InsertionFeedbackType,
   ListItemInsertionOverlay,
 } from './list-item-insertion-overlay'
-import { DragData, DragType } from '../../../models/drag-drop'
+import { CommitDragData, DragData, DragType } from '../../../models/drag-drop'
 import memoizeOne from 'memoize-one'
 import { RowIndexPath } from './list-row-index-path'
 import { sendNonFatalException } from '../../../lib/helpers/non-fatal-exception'
@@ -59,7 +59,7 @@ export type ClickSource = IMouseClickSource | IKeyboardSource
 export type KeyboardInsertionData = {
   /** Indices in the list of the items being reordered, if any. */
   readonly itemIndices: ReadonlyArray<number>
-} & DragData
+} & CommitDragData
 
 interface IListProps {
   /**

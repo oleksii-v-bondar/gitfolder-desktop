@@ -68,7 +68,12 @@ export class Repository {
      */
     public readonly mainWorktreePath: string | undefined = undefined,
     /** The explicitly assigned account login, or null if no account is assigned. */
-    public readonly login: string | null = null
+    public readonly login: string | null = null,
+    /**
+     * The id of the repository folder the repository is organized in, or null
+     * if it isn't in a folder.
+     */
+    public readonly folderId: number | null = null
   ) {
     this.name = (gitHubRepository && gitHubRepository.name) || getBaseName(path)
 
@@ -80,7 +85,8 @@ export class Repository {
       this.alias,
       this.workflowPreferences.forkContributionTarget,
       this.isTutorialRepository,
-      this.login
+      this.login,
+      this.folderId
     )
   }
 

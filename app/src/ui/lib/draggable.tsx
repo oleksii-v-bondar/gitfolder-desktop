@@ -95,6 +95,7 @@ export class Draggable extends React.Component<IDraggableProps> {
       return
     }
     this.hasDragEnded = false
+    this.hasDragStarted = false
     document.onmouseup = this.handleDragEndEvent
     await sleep(100)
     if (this.hasDragEnded) {
@@ -114,7 +115,11 @@ export class Draggable extends React.Component<IDraggableProps> {
    */
   private onMouseMove = (moveEvent: MouseEvent) => {
     if (this.hasDragEnded) {
-      this.onDragEnd()
+      if (this.hasDragStarted) {
+        this.onDragEnd()
+      } else {
+        document.removeEventListener('mousemove', this.onMouseMove)
+      }
       return
     }
     // start drag
@@ -153,6 +158,8 @@ export class Draggable extends React.Component<IDraggableProps> {
     this.hasDragEnded = true
     if (this.hasDragStarted) {
       this.onDragEnd()
+    } else {
+      document.removeEventListener('mousemove', this.onMouseMove)
     }
     document.onmouseup = null
     window.removeEventListener('keyup', this.onKeyUp)

@@ -27,6 +27,14 @@ import { generateRepositoryListContextMenu } from '../repositories-list/reposito
 import { SectionFilterList } from '../lib/section-filter-list'
 import { assertNever } from '../../lib/fatal-error'
 import { IAheadBehind } from '../../models/branch'
+import { IRepositoryFolder } from '../../models/repository-folder'
+import { canMoveRepositoryToFolder } from '../../lib/repository-folders'
+import {
+  RepositoryFolderHeader,
+  getRepositoryFolderIndentStyle,
+} from './repository-folder-header'
+import { DraggableRepository } from './draggable-repository'
+import { RepositoryDropTarget } from './repository-drop-target'
 
 const BlankSlateImage = encodePathAsUrl(__dirname, 'static/empty-no-repo.svg')
 
@@ -76,6 +84,12 @@ interface IRepositoriesListProps {
 
   /** The signed-in accounts, used to offer repository account choices. */
   readonly accounts: ReadonlyArray<Account>
+
+  /**
+   * The user-defined folders for repositories that aren't hosted on GitHub,
+   * or null when the repository folders feature is disabled.
+   */
+  readonly repositoryFolders: ReadonlyArray<IRepositoryFolder> | null
 
   /** Called when the repository should be assigned to another account. */
   readonly onChangeRepositoryAccount: (
@@ -127,14 +141,17 @@ export class RepositoriesList extends React.Component<
   /**
    * A memoized function for grouping repositories for display
    * in the FilterList. The groups will not be recomputed while the repositories,
-   * local state, recent repositories, and accounts have the same references.
+   * local state, recent repositories, accounts and folders have the same
+   * references and the filtering state is unchanged.
    */
   private getRepositoryGroups = memoizeOne(
     (
       repositories: ReadonlyArray<Repositoryish> | null,
       localRepositoryStateLookup: ReadonlyMap<number, ILocalRepositoryState>,
       recentRepositories: ReadonlyArray<number>,
-      accounts: ReadonlyArray<Account>
+      accounts: ReadonlyArray<Account>,
+      folders: ReadonlyArray<IRepositoryFolder> | null,
+      isFiltering: boolean
     ) =>
       repositories === null
         ? []
@@ -142,7 +159,9 @@ export class RepositoriesList extends React.Component<
             repositories,
             localRepositoryStateLookup,
             recentRepositories,
-            accounts
+            accounts,
+            folders ?? [],
+            isFiltering
           )
   )
 
@@ -166,9 +185,13 @@ export class RepositoriesList extends React.Component<
     }
   }
 
+  private isFiltering() {
+    return this.props.filterText.length > 0
+  }
+
   private renderItem = (item: IRepositoryListItem, matches: IMatches) => {
     const repository = item.repository
-    return (
+    const listItem = (
       <RepositoryListItem
         key={repository.id}
         repository={repository}
@@ -177,6 +200,31 @@ export class RepositoriesList extends React.Component<
         aheadBehind={item.aheadBehind}
         changedFilesCount={item.changedFilesCount}
       />
+    )
+
+    const content =
+      item.indentLevel > 0 ? (
+        <div
+          className="repository-folder-item"
+          style={getRepositoryFolderIndentStyle(item.indentLevel)}
+        >
+          {listItem}
+        </div>
+      ) : (
+        listItem
+      )
+
+    return this.props.repositoryFolders !== null &&
+      repository instanceof Repository &&
+      canMoveRepositoryToFolder(repository) ? (
+      <DraggableRepository
+        repository={repository}
+        dispatcher={this.props.dispatcher}
+      >
+        {content}
+      </DraggableRepository>
+    ) : (
+      content
     )
   }
 
@@ -255,6 +303,9 @@ export class RepositoriesList extends React.Component<
 
   private getGroupLabel(group: RepositoryListGroup) {
     const { kind } = group
+    if (kind === 'folder') {
+      return this.isFiltering() ? group.path.join(' / ') : group.folder.name
+    }
     const qualifier =
       kind === 'recent' || group.accountLogin === undefined
         ? ''
@@ -279,7 +330,22 @@ export class RepositoriesList extends React.Component<
   private renderGroupHeader = (group: RepositoryListGroup) => {
     const label = this.getGroupLabel(group)
 
-    return (
+    if (group.kind === 'folder') {
+      return (
+        <RepositoryFolderHeader
+          key={getGroupKey(group)}
+          folder={group.folder}
+          depth={group.depth}
+          label={label}
+          isFiltering={this.isFiltering()}
+          onToggleCollapsed={this.onToggleFolderCollapsed}
+          onContextMenu={this.onFolderContextMenu}
+          onDropRepository={this.onDropRepositoryOnFolder}
+        />
+      )
+    }
+
+    const header = (
       <TooltippedContent
         key={getGroupKey(group)}
         className="filter-list-group-header"
@@ -289,6 +355,17 @@ export class RepositoriesList extends React.Component<
       >
         {label}
       </TooltippedContent>
+    )
+
+    return group.kind === 'other' && this.props.repositoryFolders !== null ? (
+      <RepositoryDropTarget
+        key={getGroupKey(group)}
+        onDropRepository={this.onDropRepositoryOnOther}
+      >
+        {header}
+      </RepositoryDropTarget>
+    ) : (
+      header
     )
   }
 
@@ -326,6 +403,9 @@ export class RepositoriesList extends React.Component<
       onShowWorktrees: this.onShowWorktrees,
       repository: item.repository,
       shellLabel: this.props.shellLabel,
+      repositoryFolders: this.props.repositoryFolders ?? undefined,
+      onMoveRepositoryToFolder: this.onMoveRepositoryToFolder,
+      onCreateRepositoryFolder: this.onCreateRepositoryFolder,
     })
 
     showContextualMenu(items)
@@ -346,7 +426,9 @@ export class RepositoriesList extends React.Component<
       this.props.repositories,
       this.props.localRepositoryStateLookup,
       this.props.recentRepositories,
-      this.props.accounts
+      this.props.accounts,
+      this.props.repositoryFolders,
+      this.isFiltering()
     )
 
     // So there's two types of selection at play here. There's the repository
@@ -376,6 +458,7 @@ export class RepositoriesList extends React.Component<
             repositories: this.props.repositories,
             filterText: this.props.filterText,
             accounts: this.props.accounts,
+            repositoryFolders: this.props.repositoryFolders,
           }}
           onItemContextMenu={this.onItemContextMenu}
           getGroupAriaLabel={this.getGroupAriaLabelGetter(groups)}
@@ -496,5 +579,110 @@ export class RepositoriesList extends React.Component<
   private onShowWorktrees = (repository: Repository) => {
     this.props.dispatcher.selectRepository(repository)
     this.props.dispatcher.showWorktreesFoldout()
+  }
+
+  private onToggleFolderCollapsed = (folder: IRepositoryFolder) => {
+    this.props.dispatcher
+      .setRepositoryFolderCollapsed(folder.id, !folder.isCollapsed)
+      .catch(e => this.props.dispatcher.postError(e))
+  }
+
+  private moveRepositoryToFolder(
+    repository: Repository,
+    folderId: number | null
+  ) {
+    this.props.dispatcher
+      .moveRepositoryToFolder(repository, folderId)
+      .catch(e => this.props.dispatcher.postError(e))
+  }
+
+  private onMoveRepositoryToFolder = (
+    repository: Repository,
+    folderId: number | null
+  ) => {
+    this.moveRepositoryToFolder(repository, folderId)
+  }
+
+  private onCreateRepositoryFolder = (repository: Repository) => {
+    this.props.dispatcher.showPopup({
+      type: PopupType.RepositoryFolderName,
+      operation: { kind: 'create', parentId: null, repository },
+    })
+  }
+
+  private onDropRepositoryOnFolder = (
+    repository: Repository,
+    folder: IRepositoryFolder
+  ) => {
+    if (repository.folderId !== folder.id) {
+      this.moveRepositoryToFolder(repository, folder.id)
+    }
+  }
+
+  private onDropRepositoryOnOther = (repository: Repository) => {
+    if (repository.folderId !== null) {
+      this.moveRepositoryToFolder(repository, null)
+    }
+  }
+
+  private isFolderEmpty(folder: IRepositoryFolder) {
+    const folders = this.props.repositoryFolders ?? []
+
+    return (
+      !folders.some(f => f.parentId === folder.id) &&
+      !this.props.repositories.some(
+        r =>
+          r instanceof Repository &&
+          canMoveRepositoryToFolder(r) &&
+          r.folderId === folder.id
+      )
+    )
+  }
+
+  private onFolderContextMenu = (folder: IRepositoryFolder) => {
+    const isEmpty = this.isFolderEmpty(folder)
+
+    const items: ReadonlyArray<IMenuItem> = [
+      {
+        label: __DARWIN__ ? 'New Subfolder…' : 'New subfolder…',
+        action: () =>
+          this.props.dispatcher.showPopup({
+            type: PopupType.RepositoryFolderName,
+            operation: {
+              kind: 'create',
+              parentId: folder.id,
+              repository: null,
+            },
+          }),
+      },
+      {
+        label: 'Rename…',
+        action: () =>
+          this.props.dispatcher.showPopup({
+            type: PopupType.RepositoryFolderName,
+            operation: { kind: 'rename', folder },
+          }),
+      },
+      {
+        label: folder.isCollapsed ? 'Expand' : 'Collapse',
+        action: () => this.onToggleFolderCollapsed(folder),
+        enabled: !this.isFiltering(),
+      },
+      { type: 'separator' },
+      {
+        label: isEmpty ? 'Delete' : 'Delete…',
+        action: () =>
+          isEmpty
+            ? this.props.dispatcher
+                .deleteRepositoryFolder(folder.id)
+                .catch(e => this.props.dispatcher.postError(e))
+            : this.props.dispatcher.showPopup({
+                type: PopupType.ConfirmDeleteRepositoryFolder,
+                folder,
+              }),
+      },
+    ]
+
+    showContextualMenu(items)
   }
 }

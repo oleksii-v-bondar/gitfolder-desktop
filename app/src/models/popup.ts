@@ -28,6 +28,10 @@ import { BypassReasonType } from '../ui/secret-scanning/bypass-push-protection-d
 import { TerminalOutput, TerminalOutputListener } from '../lib/git'
 import type { IBYOKModel, IBYOKProvider } from '../lib/copilot/byok'
 import { IDeleteWorktreeOptions, WorktreeEntry } from './worktree'
+import {
+  IRepositoryFolder,
+  RepositoryFolderNameOperation,
+} from './repository-folder'
 
 export enum PopupType {
   RenameBranch = 'RenameBranch',
@@ -82,6 +86,8 @@ export enum PopupType {
   ConfirmDiscardSelection = 'ConfirmDiscardSelection',
   MoveToApplicationsFolder = 'MoveToApplicationsFolder',
   ChangeRepositoryAlias = 'ChangeRepositoryAlias',
+  RepositoryFolderName = 'RepositoryFolderName',
+  ConfirmDeleteRepositoryFolder = 'ConfirmDeleteRepositoryFolder',
   ThankYou = 'ThankYou',
   CommitMessage = 'CommitMessage',
   MultiCommitOperation = 'MultiCommitOperation',
@@ -356,6 +362,14 @@ export type PopupDetail =
     }
   | { type: PopupType.MoveToApplicationsFolder }
   | { type: PopupType.ChangeRepositoryAlias; repository: Repository }
+  | {
+      type: PopupType.RepositoryFolderName
+      operation: RepositoryFolderNameOperation
+    }
+  | {
+      type: PopupType.ConfirmDeleteRepositoryFolder
+      folder: IRepositoryFolder
+    }
   | {
       type: PopupType.ThankYou
       userContributions: ReadonlyArray<ReleaseNote>

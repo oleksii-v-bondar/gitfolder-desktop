@@ -15,10 +15,21 @@ import { assertNever } from '../../lib/fatal-error'
 import { isDotCom } from '../../lib/endpoint-capabilities'
 import { Owner } from '../../models/owner'
 import { IAccountIdentity } from '../../models/account'
+import { IRepositoryFolder } from '../../models/repository-folder'
+import { flattenRepositoryFolders } from '../../lib/repository-folders'
 
 export type RepositoryListGroup =
   | {
       kind: 'recent'
+    }
+  | {
+      kind: 'folder'
+      /** The user-defined folder represented by this group. */
+      readonly folder: IRepositoryFolder
+      /** The nesting depth of the folder, 0 for top-level folders. */
+      readonly depth: number
+      /** Folder names from the top-level folder down to this folder. */
+      readonly path: ReadonlyArray<string>
     }
   | ({
       /** Undefined preserves the old heading; null labels it Unassociated. */
@@ -38,6 +49,8 @@ const getBaseGroupKey = (group: RepositoryListGroup) => {
       return `1:dotcom:${group.owner.login}`
     case 'enterprise':
       return `2:enterprise:${group.host}`
+    case 'folder':
+      return `3:folder:${group.folder.id}`
     case 'other':
       return `3:other`
     default:
@@ -48,7 +61,9 @@ const getBaseGroupKey = (group: RepositoryListGroup) => {
 /** Returns a unique grouping key, comparing account logins case-insensitively. */
 export const getGroupKey = (group: RepositoryListGroup) => {
   const key = getBaseGroupKey(group)
-  return group.kind === 'recent' || group.accountLogin === undefined
+  return group.kind === 'recent' ||
+    group.kind === 'folder' ||
+    group.accountLogin === undefined
     ? key
     : `${key}:${JSON.stringify(group.accountLogin?.toLowerCase() ?? null)}`
 }
@@ -62,6 +77,8 @@ export interface IRepositoryListItem extends IFilterListItem {
   readonly needsDisambiguation: boolean
   readonly aheadBehind: IAheadBehind | null
   readonly changedFilesCount: number
+  /** How many levels to indent the item, used for repositories in folders. */
+  readonly indentLevel: number
 }
 
 const recentRepositoriesThreshold = 7
@@ -122,17 +139,46 @@ function getMultiAccountEndpoints(
   )
 }
 
-/** Group repositories by owner or host, qualifying groups by account when needed. */
+/**
+ * Group repositories by owner or host, qualifying groups by account when
+ * needed, and organize repositories that aren't hosted on GitHub into the
+ * user's folders.
+ *
+ * @param folders     The user-defined repository folders.
+ * @param isFiltering Whether the list is filtered, in which case collapsed
+ *                    folders are shown expanded.
+ */
 export function groupRepositories(
   repositories: ReadonlyArray<Repositoryish>,
   localRepositoryStateLookup: ReadonlyMap<number, ILocalRepositoryState>,
   recentRepositories: ReadonlyArray<number>,
-  accounts: ReadonlyArray<IAccountIdentity> = []
+  accounts: ReadonlyArray<IAccountIdentity> = [],
+  folders: ReadonlyArray<IRepositoryFolder> = [],
+  isFiltering: boolean = false
 ): ReadonlyArray<IFilterListGroup<IRepositoryListItem, RepositoryListGroup>> {
   const includeRecentGroup = repositories.length > recentRepositoriesThreshold
   const recentSet = includeRecentGroup ? new Set(recentRepositories) : undefined
   const groups = new Map<string, RepoGroupItem>()
   const multiAccountEndpoints = getMultiAccountEndpoints(repositories, accounts)
+
+  const folderGroups = flattenRepositoryFolders(folders).map(
+    ({ folder, depth, path, ancestors }) => {
+      const item: RepoGroupItem = {
+        group: { kind: 'folder', folder, depth, path },
+        repos: [],
+      }
+      // Registered so folder repositories count towards name disambiguation.
+      groups.set(getGroupKey(item.group), item)
+      return {
+        folder,
+        item,
+        isHidden: !isFiltering && ancestors.some(a => a.isCollapsed),
+      }
+    }
+  )
+  const folderGroupById = new Map<number, RepoGroupItem>(
+    folderGroups.map(g => [g.folder.id, g.item])
+  )
 
   const addToGroup = (group: RepositoryListGroup, repo: Repositoryish) => {
     const key = getGroupKey(group)
@@ -150,24 +196,63 @@ export function groupRepositories(
       addToGroup({ kind: 'recent' }, repo)
     }
 
-    addToGroup(getGroupForRepository(repo, multiAccountEndpoints), repo)
+    const group = getGroupForRepository(repo, multiAccountEndpoints)
+    const folderGroup =
+      group.kind === 'other' &&
+      repo instanceof Repository &&
+      repo.folderId !== null
+        ? folderGroupById.get(repo.folderId)
+        : undefined
+
+    if (folderGroup !== undefined) {
+      folderGroup.repos.push(repo)
+    } else {
+      addToGroup(group, repo)
+    }
   }
 
-  return Array.from(groups)
+  const toListGroup = ({ group, repos }: RepoGroupItem) => ({
+    identifier: group,
+    items: toSortedListItems(group, repos, localRepositoryStateLookup, groups),
+  })
+
+  const sortedGroups = Array.from(groups)
+    .filter(([, { group }]) => group.kind !== 'folder')
     .sort(
       ([xKey, x], [yKey, y]) =>
         compare(getBaseGroupKey(x.group), getBaseGroupKey(y.group)) ||
         compare(xKey, yKey)
     )
-    .map(([, { group, repos }]) => ({
-      identifier: group,
-      items: toSortedListItems(
-        group,
-        repos,
-        localRepositoryStateLookup,
-        groups
-      ),
+    .map(([, rg]) => rg)
+
+  const visibleFolderGroups = folderGroups
+    .filter(({ isHidden }) => !isHidden)
+    .map(({ folder, item }) => ({
+      identifier: item.group,
+      items: !isFiltering && folder.isCollapsed ? [] : toListGroup(item).items,
+      showWhenEmpty: true,
     }))
+
+  const otherIndex = sortedGroups.findIndex(rg => rg.group.kind === 'other')
+  const folderIndex = otherIndex === -1 ? sortedGroups.length : otherIndex
+
+  // Other is the drop target for taking repositories out of folders, so keep
+  // it around even when every repository it would hold is in a folder.
+  const emptyOtherGroup: ReadonlyArray<
+    IFilterListGroup<IRepositoryListItem, RepositoryListGroup>
+  > =
+    !isFiltering &&
+    otherIndex === -1 &&
+    folderGroups.some(({ item }) => item.repos.length > 0)
+      ? [{ identifier: { kind: 'other' }, items: [], showWhenEmpty: true }]
+      : []
+
+  return [
+    ...sortedGroups.slice(0, folderIndex).map(toListGroup),
+    ...visibleFolderGroups,
+    ...sortedGroups.slice(folderIndex).map(toListGroup),
+    ...emptyOtherGroup,
+  ]
 }
 
 // Returns the display title for a repository, which is either the alias
@@ -219,6 +304,7 @@ const toSortedListItems = (
           ((allNames.get(title) ?? 0) > 1 && group.kind === 'recent'),
         aheadBehind: repoState?.aheadBehind ?? null,
         changedFilesCount: repoState?.changedFilesCount ?? 0,
+        indentLevel: group.kind === 'folder' ? group.depth + 1 : 0,
       }
     })
     .sort(({ repository: x }, { repository: y }) =>

@@ -1,39 +1,16 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import * as React from 'react'
-import { render, screen, waitFor } from '../../helpers/ui/render'
+import { fireEvent, render, screen, waitFor } from '../../helpers/ui/render'
 import { RepositoriesList } from '../../../src/ui/repositories-list/repositories-list'
 import { Repository } from '../../../src/models/repository'
 import { Account } from '../../../src/models/account'
 import { gitHubRepoFixture } from '../../helpers/github-repo-builder'
 import { createMockDispatcher } from '../../helpers/mock-dispatcher'
-
-class ListResizeObserver implements ResizeObserver {
-  public constructor(private readonly callback: ResizeObserverCallback) {}
-
-  public observe(target: Element) {
-    Object.defineProperties(target, {
-      offsetWidth: { configurable: true, value: 500 },
-      offsetHeight: { configurable: true, value: 700 },
-    })
-    this.callback(
-      [
-        {
-          target,
-          contentRect: new DOMRect(0, 0, 500, 700),
-          borderBoxSize: [],
-          contentBoxSize: [],
-          devicePixelContentBoxSize: [],
-        },
-      ],
-      this
-    )
-  }
-
-  public unobserve() {}
-
-  public disconnect() {}
-}
+import { ListResizeObserver } from '../../helpers/ui/list-resize-observer'
+import { IRepositoryFolder } from '../../../src/models/repository-folder'
+import { dragAndDropManager } from '../../../src/lib/drag-and-drop-manager'
+import { DragType, DragData } from '../../../src/models/drag-drop'
 
 function repository(id: number, login: string | null, endpoint: string | null) {
   return new Repository(
@@ -73,6 +50,7 @@ function props(
     filterText: '',
     onChangeRepositoryAccount: () => {},
     onShowRepositorySettings: () => {},
+    repositoryFolders: null,
     dispatcher: createMockDispatcher({}),
   }
 }
@@ -147,5 +125,230 @@ describe('RepositoriesList account groups', () => {
       assert.equal(screen.queryByText('ghe.example \u2014 @alice'), null)
       assert.equal(screen.queryByText('ghe.example \u2014 @bob'), null)
     })
+  })
+})
+
+describe('RepositoriesList folders', () => {
+  const originalResizeObserver = window.ResizeObserver
+
+  beforeEach(() => {
+    window.ResizeObserver = ListResizeObserver
+  })
+
+  afterEach(() => {
+    window.ResizeObserver = originalResizeObserver
+  })
+
+  const folder = (
+    id: number,
+    name: string,
+    parentId: number | null = null,
+    isCollapsed = false
+  ): IRepositoryFolder => ({ id, name, parentId, isCollapsed })
+
+  const localRepository = (id: number, folderId: number | null) =>
+    new Repository(
+      `/local-${id}`,
+      id,
+      null,
+      false,
+      null,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      null,
+      folderId
+    )
+
+  it('renders nested folders above Other', async () => {
+    render(
+      <RepositoriesList
+        {...props([localRepository(1, 2), localRepository(2, null)], [])}
+        repositoryFolders={[folder(1, 'Work'), folder(2, 'Purple', 1)]}
+      />
+    )
+
+    await waitFor(() => {
+      assert.ok(screen.getByRole('button', { name: 'Work' }))
+      assert.ok(screen.getByRole('button', { name: 'Purple' }))
+      assert.ok(screen.getByText('local-1'))
+      assert.ok(screen.getByText('Other'))
+    })
+  })
+
+  it('hides the contents of collapsed folders', async () => {
+    render(
+      <RepositoriesList
+        {...props([localRepository(1, 1), localRepository(2, 2)], [])}
+        repositoryFolders={[
+          folder(1, 'Work', null, true),
+          folder(2, 'Purple', 1),
+        ]}
+      />
+    )
+
+    const toggle = await waitFor(() =>
+      screen.getByRole('button', { name: 'Work' })
+    )
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+    assert.equal(screen.queryByRole('button', { name: 'Purple' }), null)
+    assert.equal(screen.queryByText('local-1'), null)
+  })
+
+  it('collapses a folder from its header', async () => {
+    const calls = new Array<[number, boolean]>()
+    const dispatcher = createMockDispatcher({
+      setRepositoryFolderCollapsed: async (folderId, isCollapsed) => {
+        calls.push([folderId, isCollapsed])
+      },
+    })
+    render(
+      <RepositoriesList
+        {...props([localRepository(1, 1)], [])}
+        repositoryFolders={[folder(1, 'Work')]}
+        dispatcher={dispatcher}
+      />
+    )
+
+    const toggle = await waitFor(() =>
+      screen.getByRole('button', { name: 'Work' })
+    )
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+    fireEvent.click(toggle)
+
+    assert.deepStrictEqual(calls, [[1, true]])
+  })
+
+  it('collapses a folder from its header with the keyboard without selecting a repository', async () => {
+    const calls = new Array<[number, boolean]>()
+    const selections = new Array<number>()
+    const dispatcher = createMockDispatcher({
+      setRepositoryFolderCollapsed: async (folderId, isCollapsed) => {
+        calls.push([folderId, isCollapsed])
+      },
+      recordRepoClicked: async () => {},
+    })
+    const repo = localRepository(1, 1)
+    render(
+      <RepositoriesList
+        {...props([repo], [])}
+        selectedRepository={repo}
+        onSelectionChanged={r => selections.push(r.id)}
+        repositoryFolders={[folder(1, 'Work')]}
+        dispatcher={dispatcher}
+      />
+    )
+
+    const toggle = await waitFor(() =>
+      screen.getByRole('button', { name: 'Work' })
+    )
+    fireEvent.keyDown(toggle, { key: 'Enter' })
+
+    assert.deepStrictEqual(calls, [[1, true]])
+    assert.deepStrictEqual(selections, [])
+  })
+
+  it('shows full folder paths without toggles while filtering', async () => {
+    render(
+      <RepositoriesList
+        {...props([localRepository(1, 2)], [])}
+        filterText="local"
+        repositoryFolders={[
+          folder(1, 'Work', null, true),
+          folder(2, 'Purple', 1),
+        ]}
+      />
+    )
+
+    await waitFor(() => assert.ok(screen.getByText('Work / Purple')))
+    assert.equal(screen.queryByRole('button', { name: 'Work / Purple' }), null)
+  })
+
+  it('keeps repositories in Other when folders are disabled', async () => {
+    render(
+      <RepositoriesList
+        {...props([localRepository(1, 1)], [])}
+        repositoryFolders={null}
+      />
+    )
+
+    await waitFor(() => assert.ok(screen.getByText('Other')))
+    assert.ok(screen.getByText('local-1'))
+  })
+
+  it('does not offer drag and drop when folders are disabled', async () => {
+    const view = render(
+      <RepositoriesList
+        {...props([localRepository(1, null)], [])}
+        repositoryFolders={null}
+      />
+    )
+
+    await waitFor(() => assert.ok(screen.getByText('local-1')))
+    assert.equal(view.container.querySelectorAll('.draggable').length, 0)
+    assert.equal(
+      view.container.querySelectorAll('.repository-drop-target').length,
+      0
+    )
+  })
+
+  const drop = (dragData: DragData, target: Element) => {
+    dragAndDropManager.setDragData(dragData)
+    dragAndDropManager.dragStarted()
+    fireEvent.mouseUp(target)
+    dragAndDropManager.dragEnded(undefined)
+    dragAndDropManager.setDragData(null)
+  }
+
+  it('moves dragged repositories onto folder headers and back to Other', async () => {
+    const moves = new Array<[number, number | null]>()
+    const dispatcher = createMockDispatcher({
+      moveRepositoryToFolder: async (repository, folderId) => {
+        moves.push([repository.id, folderId])
+      },
+    })
+    const filed = localRepository(1, 1)
+    const unfiled = localRepository(2, null)
+    render(
+      <RepositoriesList
+        {...props([filed, unfiled], [])}
+        repositoryFolders={[folder(1, 'Work')]}
+        dispatcher={dispatcher}
+      />
+    )
+    const workHeader = await waitFor(() =>
+      screen.getByRole('button', { name: 'Work' })
+    )
+    const otherHeader = screen.getByText('Other')
+
+    drop({ type: DragType.Repository, repository: unfiled }, workHeader)
+    drop({ type: DragType.Repository, repository: filed }, otherHeader)
+    // No-ops: already unfiled, and not a repository drag.
+    drop({ type: DragType.Repository, repository: unfiled }, otherHeader)
+    drop({ type: DragType.Commit, commits: [] }, workHeader)
+
+    assert.deepStrictEqual(moves, [
+      [2, 1],
+      [1, null],
+    ])
+  })
+
+  it('only lets repositories that are not hosted on GitHub be dragged', async () => {
+    const view = render(
+      <RepositoriesList
+        {...props(
+          [
+            localRepository(1, null),
+            repository(2, null, 'https://api.github.com'),
+          ],
+          []
+        )}
+        repositoryFolders={[]}
+      />
+    )
+
+    await waitFor(() => assert.ok(screen.getByText('local-1')))
+    assert.equal(view.container.querySelectorAll('.draggable').length, 1)
   })
 })

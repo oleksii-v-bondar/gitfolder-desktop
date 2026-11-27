@@ -1,6 +1,7 @@
 import { RowIndexPath } from '../ui/lib/list/list-row-index-path'
 import { Commit } from './commit'
 import { GitHubRepository } from './github-repository'
+import { Repository } from './repository'
 
 /**
  * This is a type is used in conjunction with the drag and drop manager to
@@ -9,23 +10,34 @@ import { GitHubRepository } from './github-repository'
  * Thus, using a `|` here would allow us to specify multiple types of data that
  * can be dragged.
  */
-export type DragData = CommitDragData
+export type DragData = CommitDragData | RepositoryDragData
 
 export type CommitDragData = {
   type: DragType.Commit
   commits: ReadonlyArray<Commit>
 }
 
-export enum DragType {
-  Commit,
+export type RepositoryDragData = {
+  type: DragType.Repository
+  repository: Repository
 }
 
-export type DragElement = {
-  type: DragType.Commit
-  commit: Commit
-  selectedCommits: ReadonlyArray<Commit>
-  gitHubRepository: GitHubRepository | null
+export enum DragType {
+  Commit,
+  Repository,
 }
+
+export type DragElement =
+  | {
+      type: DragType.Commit
+      commit: Commit
+      selectedCommits: ReadonlyArray<Commit>
+      gitHubRepository: GitHubRepository | null
+    }
+  | {
+      type: DragType.Repository
+      repository: Repository
+    }
 
 export enum DropTargetType {
   Branch,
@@ -38,6 +50,7 @@ export enum DropTargetSelector {
   PullRequest = '.pull-request-item',
   Commit = '.commit',
   ListInsertionPoint = '.list-insertion-point',
+  RepositoryDropTarget = '.repository-drop-target',
 }
 
 export type BranchTarget = {

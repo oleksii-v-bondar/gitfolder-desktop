@@ -719,7 +719,13 @@ function createStateUpdate<T extends IFilterListItem, GroupIdentifier>(
           item,
         }))
 
-    if (!items.length) {
+    const showEmptyGroup =
+      filter.length === 0 &&
+      group.showWhenEmpty === true &&
+      props.renderGroupHeader !== undefined &&
+      group.showHeader !== false
+
+    if (!items.length && !showEmptyGroup) {
       continue
     }
 

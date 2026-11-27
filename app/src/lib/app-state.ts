@@ -15,6 +15,7 @@ import { Account, IAccountIdentity } from '../models/account'
 import { CommitIdentity } from '../models/commit-identity'
 import { IDiff, ImageDiffType } from '../models/diff'
 import { Repository, ILocalRepositoryState } from '../models/repository'
+import { IRepositoryFolder } from '../models/repository-folder'
 import { Branch, IAheadBehind } from '../models/branch'
 import { Tip } from '../models/tip'
 import { Commit } from '../models/commit'
@@ -103,6 +104,9 @@ export interface IAppState {
    * List of IDs of the most recently opened repositories (most recent first)
    */
   readonly recentRepositories: ReadonlyArray<number>
+
+  /** The user-defined folders for repositories that aren't hosted on GitHub. */
+  readonly repositoryFolders: ReadonlyArray<IRepositoryFolder>
 
   /**
    * A cache of the latest repository state values, keyed by the repository id

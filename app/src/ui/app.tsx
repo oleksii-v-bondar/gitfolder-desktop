@@ -18,6 +18,7 @@ import { updateStore, UpdateStatus } from './lib/update-store'
 import { RetryAction } from '../models/retry-actions'
 import { FetchType } from '../models/fetch'
 import { shouldRenderApplicationMenu } from './lib/features'
+import { enableRepositoryFolders } from '../lib/feature-flag'
 import { matchExistingRepository } from '../lib/repository-matching'
 import { getVersion, getName } from './lib/app-proxy'
 import {
@@ -144,9 +145,12 @@ import {
 } from '../lib/get-account-for-repository'
 import { CommitOneLine } from '../models/commit'
 import { CommitDragElement } from './drag-elements/commit-drag-element'
+import { RepositoryDragElement } from './drag-elements/repository-drag-element'
 import classNames from 'classnames'
 import { MoveToApplicationsFolder } from './move-to-applications-folder'
 import { ChangeRepositoryAlias } from './change-repository-alias/change-repository-alias-dialog'
+import { RepositoryFolderNameDialog } from './repository-folders/repository-folder-name-dialog'
+import { ConfirmDeleteRepositoryFolderDialog } from './repository-folders/confirm-delete-repository-folder-dialog'
 import { ThankYou } from './thank-you'
 import {
   getUserContributions,
@@ -2392,6 +2396,26 @@ export class App extends React.Component<IAppProps, IAppState> {
           />
         )
       }
+      case PopupType.RepositoryFolderName:
+        return (
+          <RepositoryFolderNameDialog
+            key="repository-folder-name"
+            dispatcher={this.props.dispatcher}
+            operation={popup.operation}
+            folders={this.state.repositoryFolders}
+            onDismissed={onPopupDismissedFn}
+          />
+        )
+      case PopupType.ConfirmDeleteRepositoryFolder:
+        return (
+          <ConfirmDeleteRepositoryFolderDialog
+            key="confirm-delete-repository-folder"
+            dispatcher={this.props.dispatcher}
+            folder={popup.folder}
+            folders={this.state.repositoryFolders}
+            onDismissed={onPopupDismissedFn}
+          />
+        )
       case PopupType.ThankYou:
         return (
           <ThankYou
@@ -3331,9 +3355,9 @@ export class App extends React.Component<IAppProps, IAppState> {
       return null
     }
 
-    const { gitHubRepository, commit, selectedCommits } = currentDragElement
     switch (currentDragElement.type) {
-      case DragType.Commit:
+      case DragType.Commit: {
+        const { gitHubRepository, commit, selectedCommits } = currentDragElement
         return (
           <CommitDragElement
             gitHubRepository={gitHubRepository}
@@ -3343,9 +3367,14 @@ export class App extends React.Component<IAppProps, IAppState> {
             accounts={this.state.accounts}
           />
         )
+      }
+      case DragType.Repository:
+        return (
+          <RepositoryDragElement repository={currentDragElement.repository} />
+        )
       default:
         return assertNever(
-          currentDragElement.type,
+          currentDragElement,
           `Unknown drag element type: ${currentDragElement}`
         )
     }
@@ -3430,6 +3459,9 @@ export class App extends React.Component<IAppProps, IAppState> {
         externalEditorLabel={this.externalEditorLabel}
         shellLabel={useCustomShell ? undefined : selectedShell}
         accounts={this.state.accounts}
+        repositoryFolders={
+          enableRepositoryFolders() ? this.state.repositoryFolders : null
+        }
         onChangeRepositoryAccount={this.changeRepositoryAccount}
         onShowRepositorySettings={this.showRepositorySettingsFor}
         dispatcher={this.props.dispatcher}

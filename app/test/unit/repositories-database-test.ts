@@ -307,4 +307,27 @@ describe('RepositoriesDatabase', () => {
 
     await db.delete()
   })
+
+  it('adds an empty repository folders table when upgrading from version 11', async t => {
+    const name = 'RepositoryFoldersUpgrade'
+    let db = new RepositoriesDatabase(name, 11)
+    await db.delete()
+    t.after(() => db.delete())
+    await db.open()
+    const id = await db.repositories.add({
+      gitHubRepositoryID: null,
+      path: '/repo',
+      alias: null,
+      missing: false,
+    })
+    db.close()
+
+    db = new RepositoriesDatabase(name)
+    await db.open()
+
+    assert.equal(await db.repositoryFolders.count(), 0)
+    const repository = await db.repositories.get(id)
+    assert.equal(repository?.path, '/repo')
+    assert.strictEqual(repository?.folderId, undefined)
+  })
 })
